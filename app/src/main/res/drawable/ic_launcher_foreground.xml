@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Subtle frequency arc inside safe zone -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M34,42 A22,22 0 0,1 74,42"
+        android:strokeWidth="2.5"
+        android:strokeColor="#F5B731"
+        android:strokeLineCap="round" />
+    <!-- Tuning fork prongs and stem -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M45,32 L45,51 C45,56.5 49,60 54,60 C59,60 63,56.5 63,51 L63,32"
+        android:strokeWidth="4.2"
+        android:strokeColor="#F0F4F8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,60 L54,77"
+        android:strokeWidth="4.2"
+        android:strokeColor="#F0F4F8"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#2EE59D"
+        android:pathData="M54,77m-3.2,0a3.2,3.2 0,1 1,6.4 0a3.2,3.2 0,1 1,-6.4 0" />
+    <!-- Center resonance dot -->
+    <path
+        android:fillColor="#2EE59D"
+        android:pathData="M54,24m-2.2,0a2.2,2.2 0,1 1,4.4 0a2.2,2.2 0,1 1,-4.4 0" />
+</vector>
