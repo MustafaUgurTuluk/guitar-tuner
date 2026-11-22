@@ -14,6 +14,7 @@ data class PitchReading(
     val frequencyHz: Double?,
     val confidence: Float,
     val rmsLevel: Float,
+    val rms: Float = 0f,
 )
 
 interface PitchDetector {
@@ -21,11 +22,11 @@ interface PitchDetector {
 }
 
 class YinPitchDetector(
-    private val minFrequencyHz: Double = 55.0,
-    private val maxFrequencyHz: Double = 660.0,
-    private val yinThreshold: Float = 0.22f,
-    private val fallbackThreshold: Float = 0.33f,
-    private val rmsThreshold: Float = 0.0001f,
+    private val minFrequencyHz: Double = 65.0,
+    private val maxFrequencyHz: Double = 420.0,
+    private val yinThreshold: Float = 0.14f,
+    private val fallbackThreshold: Float = 0.20f,
+    private val rmsThreshold: Float = 0.0003f,
 ) : PitchDetector {
 
     private var centeredBuffer = FloatArray(0)
@@ -33,51 +34,93 @@ class YinPitchDetector(
     private var cmndfBuffer = FloatArray(0)
     private var prefixSquares = DoubleArray(0)
 
+    private var cachedEffectiveSampleRate = 0.0
+    private var hpfB0 = 0.0
+    private var hpfB1 = 0.0
+    private var hpfB2 = 0.0
+    private var hpfA1 = 0.0
+    private var hpfA2 = 0.0
+    private var lpfB0 = 0.0
+    private var lpfB1 = 0.0
+    private var lpfB2 = 0.0
+    private var lpfA1 = 0.0
+    private var lpfA2 = 0.0
+
     private var cachedFftSize = 0
-    private var fftRe = DoubleArray(0)
-    private var fftIm = DoubleArray(0)
+    private var fftRe = FloatArray(0)
+    private var fftIm = FloatArray(0)
     private var bitRev = IntArray(0)
-    private var cosTable = DoubleArray(0)
-    private var sinTable = DoubleArray(0)
+    private var cosTable = FloatArray(0)
+    private var sinTable = FloatArray(0)
 
     override fun detect(samples: FloatArray, sampleRate: Int): PitchReading {
         if (samples.size < 16 || sampleRate <= 0) {
-            return PitchReading(frequencyHz = null, confidence = 0f, rmsLevel = 0f)
+            return PitchReading(frequencyHz = null, confidence = 0f, rmsLevel = 0f, rms = 0f)
         }
 
-        ensureCapacity(samples.size)
+        val decimate2x = sampleRate >= 40000 && samples.size >= 1024
+        val count = if (decimate2x) samples.size / 2 else samples.size
+        val effectiveSampleRate = if (decimate2x) sampleRate * 0.5 else sampleRate.toDouble()
+
+        ensureCapacity(count)
+        ensureFilterCoefficients(effectiveSampleRate)
 
         var mean = 0.0
-        for (i in samples.indices) {
+        val sourceCount = if (decimate2x) count * 2 else count
+        for (i in 0 until sourceCount) {
             mean += samples[i]
         }
-        mean /= samples.size
+        val meanF = (mean / sourceCount).toFloat()
+
+        if (decimate2x) {
+            for (i in 0 until count) {
+                val s0 = samples[i shl 1]
+                val s1 = samples[(i shl 1) + 1]
+                centeredBuffer[i] = 0.5f * (s0 + s1) - meanF
+            }
+        } else {
+            for (i in 0 until count) {
+                centeredBuffer[i] = samples[i] - meanF
+            }
+        }
+
+        applyBandPassFilter(count)
+
+        val analysisOffset = minOf((effectiveSampleRate * 0.0174).toInt(), count / 5)
+        val availableSamples = count - analysisOffset
+        if (availableSamples < 64) {
+            return PitchReading(frequencyHz = null, confidence = 0f, rmsLevel = 0f, rms = 0f)
+        }
 
         var sumSquares = 0.0
-        for (i in samples.indices) {
-            val centered = (samples[i] - mean).toFloat()
-            centeredBuffer[i] = centered
-            sumSquares += centered * centered
+        for (i in analysisOffset until count) {
+            val sample = centeredBuffer[i].toDouble()
+            sumSquares += sample * sample
         }
-        val rms = sqrt(sumSquares / samples.size).toFloat()
+        val rms = sqrt(sumSquares / availableSamples).toFloat()
         val rmsLevel = rmsToNormalizedLevel(rms)
 
         if (rms < rmsThreshold) {
-            return PitchReading(frequencyHz = null, confidence = 0f, rmsLevel = rmsLevel)
+            return PitchReading(frequencyHz = null, confidence = 0f, rmsLevel = rmsLevel, rms = rms)
         }
 
-        val minLag = maxOf(2, floor(sampleRate / maxFrequencyHz).toInt())
-        val maxLag = minOf(samples.size / 2 - 1, ceil(sampleRate / minFrequencyHz).toInt())
+        val minLag = maxOf(2, floor(effectiveSampleRate / maxFrequencyHz).toInt())
+        val maxLag = minOf(availableSamples / 2 - 1, ceil(effectiveSampleRate / minFrequencyHz).toInt())
         if (maxLag <= minLag + 1) {
-            return PitchReading(frequencyHz = null, confidence = 0f, rmsLevel = rmsLevel)
+            return PitchReading(frequencyHz = null, confidence = 0f, rmsLevel = rmsLevel, rms = rms)
         }
 
-        val windowSize = minOf(2048, samples.size - maxLag)
+        val targetWindow = if (effectiveSampleRate <= 24000.0) 1024 else 2048
+        val windowSize = minOf(targetWindow, availableSamples - maxLag)
         if (windowSize < 64) {
-            return PitchReading(frequencyHz = null, confidence = 0f, rmsLevel = rmsLevel)
+            return PitchReading(frequencyHz = null, confidence = 0f, rmsLevel = rmsLevel, rms = rms)
         }
 
-        computeDifferenceFunctionFft(windowSize = windowSize, maxLag = maxLag)
+        computeDifferenceFunctionFft(
+            startOffset = analysisOffset,
+            windowSize = windowSize,
+            maxLag = maxLag,
+        )
 
         cmndfBuffer[0] = 1f
         var runningSum = 0.0
@@ -90,17 +133,18 @@ class YinPitchDetector(
             }
         }
 
-        val bestTau = findBestLag(minLag = minLag, maxLag = maxLag)
-            ?: return PitchReading(frequencyHz = null, confidence = 0f, rmsLevel = rmsLevel)
+        val initialTau = findBestLag(minLag = minLag, maxLag = maxLag)
+            ?: return PitchReading(frequencyHz = null, confidence = 0f, rmsLevel = rmsLevel, rms = rms)
 
+        val bestTau = refineSubharmonicLag(initialTau = initialTau, maxLag = maxLag)
         val betterTau = interpolateParabolic(bestTau, maxLag)
         if (betterTau <= 0.0) {
-            return PitchReading(frequencyHz = null, confidence = 0f, rmsLevel = rmsLevel)
+            return PitchReading(frequencyHz = null, confidence = 0f, rmsLevel = rmsLevel, rms = rms)
         }
 
-        val frequencyHz = sampleRate / betterTau
+        val frequencyHz = effectiveSampleRate / betterTau
         if (frequencyHz < minFrequencyHz || frequencyHz > maxFrequencyHz) {
-            return PitchReading(frequencyHz = null, confidence = 0f, rmsLevel = rmsLevel)
+            return PitchReading(frequencyHz = null, confidence = 0f, rmsLevel = rmsLevel, rms = rms)
         }
 
         val confidence = (1f - cmndfBuffer[bestTau]).coerceIn(0f, 1f)
@@ -108,13 +152,63 @@ class YinPitchDetector(
             frequencyHz = frequencyHz,
             confidence = confidence,
             rmsLevel = rmsLevel,
+            rms = rms,
         )
     }
 
+    private fun applyBandPassFilter(count: Int) {
+        var hpZ1 = 0.0
+        var hpZ2 = 0.0
+        var lpZ1 = 0.0
+        var lpZ2 = 0.0
+
+        for (i in 0 until count) {
+            val x = centeredBuffer[i].toDouble()
+            val hpY = hpfB0 * x + hpZ1
+            hpZ1 = hpfB1 * x - hpfA1 * hpY + hpZ2
+            hpZ2 = hpfB2 * x - hpfA2 * hpY
+
+            val lpY = lpfB0 * hpY + lpZ1
+            lpZ1 = lpfB1 * hpY - lpfA1 * lpY + lpZ2
+            lpZ2 = lpfB2 * hpY - lpfA2 * lpY
+
+            centeredBuffer[i] = lpY.toFloat()
+        }
+    }
+
+    private fun ensureFilterCoefficients(sampleRate: Double) {
+        if (cachedEffectiveSampleRate == sampleRate) return
+        cachedEffectiveSampleRate = sampleRate
+
+        val qSqrt2 = sqrt(2.0)
+
+        // 2nd-order Butterworth High-Pass @ 60 Hz
+        val hpOmega = 2.0 * PI * HIGH_PASS_CUTOFF_HZ / sampleRate
+        val hpCos = cos(hpOmega)
+        val hpAlpha = sin(hpOmega) / qSqrt2
+        val hpA0 = 1.0 + hpAlpha
+        hpfB0 = ((1.0 + hpCos) * 0.5) / hpA0
+        hpfB1 = -(1.0 + hpCos) / hpA0
+        hpfB2 = hpfB0
+        hpfA1 = (-2.0 * hpCos) / hpA0
+        hpfA2 = (1.0 - hpAlpha) / hpA0
+
+        // 2nd-order Butterworth Low-Pass @ 1100 Hz
+        val lpOmega = 2.0 * PI * LOW_PASS_CUTOFF_HZ / sampleRate
+        val lpCos = cos(lpOmega)
+        val lpAlpha = sin(lpOmega) / qSqrt2
+        val lpA0 = 1.0 + lpAlpha
+        lpfB0 = ((1.0 - lpCos) * 0.5) / lpA0
+        lpfB1 = (1.0 - lpCos) / lpA0
+        lpfB2 = lpfB0
+        lpfA1 = (-2.0 * lpCos) / lpA0
+        lpfA2 = (1.0 - lpAlpha) / lpA0
+    }
+
     /**
-     * Exact O(N log N) YIN difference function via two real signals packed into one Radix-2 FFT.
+     * Exact O(N log N) YIN difference function using packed 32-bit Float Radix-2 FFTs.
      */
-    private fun computeDifferenceFunctionFft(windowSize: Int, maxLag: Int) {
+    private fun computeDifferenceFunctionFft(startOffset: Int, windowSize: Int, maxLag: Int) {
         val totalSamples = windowSize + maxLag
         var fftSize = 1
         while (fftSize < totalSamples) {
@@ -124,33 +218,31 @@ class YinPitchDetector(
 
         prefixSquares[0] = 0.0
         for (i in 0 until totalSamples) {
-            val sample = centeredBuffer[i].toDouble()
+            val sample = centeredBuffer[startOffset + i].toDouble()
             prefixSquares[i + 1] = prefixSquares[i] + sample * sample
         }
 
-        // Pack a[0..windowSize-1] into real part and b[0..totalSamples-1] into imaginary part
-        fftRe.fill(0.0, 0, fftSize)
-        fftIm.fill(0.0, 0, fftSize)
+        fftRe.fill(0f, 0, fftSize)
+        fftIm.fill(0f, 0, fftSize)
         for (i in 0 until windowSize) {
-            fftRe[i] = centeredBuffer[i].toDouble()
+            fftRe[i] = centeredBuffer[startOffset + i]
         }
         for (i in 0 until totalSamples) {
-            fftIm[i] = centeredBuffer[i].toDouble()
+            fftIm[i] = centeredBuffer[startOffset + i]
         }
 
         fft(fftRe, fftIm, fftSize, inverse = false)
 
         val halfN = fftSize ushr 1
-        // k = 0 and k = halfN are purely real for real inputs a and b
         val a0 = fftRe[0]
         val b0 = fftIm[0]
         fftRe[0] = a0 * b0
-        fftIm[0] = 0.0
+        fftIm[0] = 0f
 
         val aHalf = fftRe[halfN]
         val bHalf = fftIm[halfN]
         fftRe[halfN] = aHalf * bHalf
-        fftIm[halfN] = 0.0
+        fftIm[halfN] = 0f
 
         for (k in 1 until halfN) {
             val mirror = fftSize - k
@@ -159,12 +251,11 @@ class YinPitchDetector(
             val mRe = fftRe[mirror]
             val mIm = fftIm[mirror]
 
-            val aRe = 0.5 * (zRe + mRe)
-            val aIm = 0.5 * (zIm - mIm)
-            val bRe = 0.5 * (zIm + mIm)
-            val bIm = 0.5 * (mRe - zRe)
+            val aRe = 0.5f * (zRe + mRe)
+            val aIm = 0.5f * (zIm - mIm)
+            val bRe = 0.5f * (zIm + mIm)
+            val bIm = 0.5f * (mRe - zRe)
 
-            // C[k] = conj(A[k]) * B[k], and C[N - k] = conj(C[k])
             val cRe = aRe * bRe + aIm * bIm
             val cIm = aRe * bIm - aIm * bRe
 
@@ -180,12 +271,12 @@ class YinPitchDetector(
         val invSize = 1.0 / fftSize
         for (tau in 1..maxLag) {
             val energyTau = prefixSquares[tau + windowSize] - prefixSquares[tau]
-            val crossCorrelation = fftRe[tau] * invSize
+            val crossCorrelation = fftRe[tau].toDouble() * invSize
             diffBuffer[tau] = max(0.0, energy0 + energyTau - 2.0 * crossCorrelation).toFloat()
         }
     }
 
-    private fun fft(re: DoubleArray, im: DoubleArray, size: Int, inverse: Boolean) {
+    private fun fft(re: FloatArray, im: FloatArray, size: Int, inverse: Boolean) {
         for (i in 0 until size) {
             val j = bitRev[i]
             if (i < j) {
@@ -258,6 +349,42 @@ class YinPitchDetector(
         return if (globalBestTau != -1) globalBestTau else null
     }
 
+    /**
+     * Prevents weak-fundamental low strings (E2/A2/D3) from locking onto their 2nd/3rd harmonic
+     * when a deeper subharmonic period minimum exists at 2*tau, 3*tau, or 4*tau.
+     */
+    private fun refineSubharmonicLag(initialTau: Int, maxLag: Int): Int {
+        var bestTau = initialTau
+        var bestVal = cmndfBuffer[initialTau]
+
+        for (multiplier in 2..4) {
+            val target = initialTau * multiplier
+            if (target >= maxLag) break
+
+            val searchStart = maxOf(initialTau + 1, target - 3)
+            val searchEnd = minOf(maxLag - 1, target + 3)
+            var localMinTau = -1
+            var localMinVal = Float.MAX_VALUE
+            for (tau in searchStart..searchEnd) {
+                val value = cmndfBuffer[tau]
+                if (value < localMinVal) {
+                    localMinVal = value
+                    localMinTau = tau
+                }
+            }
+
+            if (localMinTau != -1 &&
+                localMinVal < bestVal * 0.65f &&
+                (bestVal - localMinVal) > 0.025f
+            ) {
+                bestTau = localMinTau
+                bestVal = localMinVal
+            }
+        }
+
+        return bestTau
+    }
+
     private fun interpolateParabolic(tau: Int, maxLag: Int): Double {
         if (tau <= 1 || tau >= maxLag) return tau.toDouble()
         val yPrev = cmndfBuffer[tau - 1].toDouble()
@@ -289,12 +416,12 @@ class YinPitchDetector(
     private fun ensureFftBuffers(fftSize: Int) {
         if (cachedFftSize == fftSize) return
         cachedFftSize = fftSize
-        fftRe = DoubleArray(fftSize)
-        fftIm = DoubleArray(fftSize)
+        fftRe = FloatArray(fftSize)
+        fftIm = FloatArray(fftSize)
         bitRev = IntArray(fftSize)
         val half = fftSize ushr 1
-        cosTable = DoubleArray(half)
-        sinTable = DoubleArray(half)
+        cosTable = FloatArray(half)
+        sinTable = FloatArray(half)
 
         val logN = Integer.numberOfTrailingZeros(fftSize)
         for (i in 0 until fftSize) {
@@ -303,13 +430,18 @@ class YinPitchDetector(
         val angleStep = 2.0 * PI / fftSize
         for (k in 0 until half) {
             val angle = angleStep * k
-            cosTable[k] = cos(angle)
-            sinTable[k] = sin(angle)
+            cosTable[k] = cos(angle).toFloat()
+            sinTable[k] = sin(angle).toFloat()
         }
     }
 
     private fun rmsToNormalizedLevel(rms: Float): Float {
         val db = 20f * log10(maxOf(rms, 1e-6f))
-        return ((db + 86f) / 80f).coerceIn(0f, 1f)
+        return ((db + 72f) / 66f).coerceIn(0f, 1f)
+    }
+
+    private companion object {
+        const val HIGH_PASS_CUTOFF_HZ = 60.0
+        const val LOW_PASS_CUTOFF_HZ = 1100.0
     }
 }

@@ -102,8 +102,6 @@ class TunerViewModel(
             state.copy(
                 mode = mode,
                 activeString = evaluation.targetString,
-                detectedFrequencyHz = evaluation.detectedFrequencyHz,
-                centsOffset = evaluation.centsOffset,
                 tuningUnits = evaluation.tuningUnits,
                 displayUnits = evaluation.displayUnits,
                 status = evaluation.status,
@@ -131,8 +129,6 @@ class TunerViewModel(
                 mode = nextMode,
                 selectedString = nextSelected,
                 activeString = evaluation.targetString,
-                detectedFrequencyHz = evaluation.detectedFrequencyHz,
-                centsOffset = evaluation.centsOffset,
                 tuningUnits = evaluation.tuningUnits,
                 displayUnits = evaluation.displayUnits,
                 status = evaluation.status,
@@ -157,7 +153,7 @@ class TunerViewModel(
     private fun startListening() {
         if (listeningJob?.isActive == true || !_uiState.value.hasMicPermission) return
 
-        pitchStabilizer.reset()
+        pitchStabilizer.reset(resetNoiseFloor = true)
         lastStabilizedFrequency = null
         resetInTuneHold()
 
@@ -183,18 +179,15 @@ class TunerViewModel(
         _uiState.update { state ->
             state.copy(
                 isListening = false,
-                detectedFrequencyHz = null,
-                centsOffset = 0.0,
                 tuningUnits = 0.0,
                 displayUnits = 0,
                 status = TuningStatus.IDLE,
-                signalLevel = 0f,
             )
         }
     }
 
     private fun handlePitchReading(reading: PitchReading) {
-        val stabilizedFrequency = pitchStabilizer.update(reading.frequencyHz)
+        val stabilizedFrequency = pitchStabilizer.update(reading.frequencyHz, reading.rms)
         lastStabilizedFrequency = stabilizedFrequency
 
         val current = _uiState.value
@@ -225,24 +218,22 @@ class TunerViewModel(
             resetInTuneHold()
         }
 
-        val isUnchangedIdle = current.status == TuningStatus.IDLE &&
-            evaluation.status == TuningStatus.IDLE &&
-            evaluation.targetString == current.activeString &&
+        if (evaluation.targetString == current.activeString &&
+            evaluation.status == current.status &&
+            evaluation.displayUnits == current.displayUnits &&
             updatedTunedStrings == current.tunedStrings &&
-            celebrationCounter == current.inTuneCelebrationCounter
-        if (isUnchangedIdle && abs(reading.rmsLevel - current.signalLevel) < 0.03f) {
+            celebrationCounter == current.inTuneCelebrationCounter &&
+            abs(evaluation.tuningUnits - current.tuningUnits) < 0.05
+        ) {
             return
         }
 
         _uiState.update { state ->
             state.copy(
                 activeString = evaluation.targetString,
-                detectedFrequencyHz = evaluation.detectedFrequencyHz,
-                centsOffset = evaluation.centsOffset,
                 tuningUnits = evaluation.tuningUnits,
                 displayUnits = evaluation.displayUnits,
                 status = evaluation.status,
-                signalLevel = reading.rmsLevel,
                 tunedStrings = updatedTunedStrings,
                 inTuneCelebrationCounter = celebrationCounter,
             )
@@ -264,12 +255,9 @@ class TunerViewModel(
                     state.hasMicPermission
                 },
                 isListening = false,
-                detectedFrequencyHz = null,
-                centsOffset = 0.0,
                 tuningUnits = 0.0,
                 displayUnits = 0,
                 status = TuningStatus.IDLE,
-                signalLevel = 0f,
                 audioError = reason,
             )
         }

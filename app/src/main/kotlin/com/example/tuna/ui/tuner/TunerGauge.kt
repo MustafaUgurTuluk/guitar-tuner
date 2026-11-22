@@ -1,13 +1,11 @@
 package com.example.tuna.ui.tuner
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -24,9 +22,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -58,7 +56,6 @@ fun TunerGauge(
     displayUnits: Int,
     status: TuningStatus,
     isListening: Boolean,
-    signalLevel: Float,
     modifier: Modifier = Modifier,
 ) {
     val isActiveReading = isListening && status != TuningStatus.IDLE
@@ -82,17 +79,14 @@ fun TunerGauge(
     val animatedUnitsState = animateFloatAsState(
         targetValue = clampedTargetUnits,
         animationSpec = spring(
-            dampingRatio = 0.74f,
-            stiffness = Spring.StiffnessLow,
+            dampingRatio = 0.88f,
+            stiffness = 380f,
+            visibilityThreshold = 0.05f,
         ),
         label = "meterUnits",
     )
 
-    val animatedSignalLevelState = animateFloatAsState(
-        targetValue = if (isListening) signalLevel.coerceIn(0f, 1f) else 0f,
-        animationSpec = tween(durationMillis = 100),
-        label = "signalLevel",
-    )
+    val trianglePath = remember { Path() }
 
     val statusText = when {
         !isListening -> stringResource(R.string.status_paused)
@@ -168,12 +162,11 @@ fun TunerGauge(
                 val triTopY = 2.dp.toPx()
                 val triHeight = 6.dp.toPx()
                 val triHalfW = 5.dp.toPx()
-                val trianglePath = Path().apply {
-                    moveTo(centerX, triTopY + triHeight)
-                    lineTo(centerX - triHalfW, triTopY)
-                    lineTo(centerX + triHalfW, triTopY)
-                    close()
-                }
+                trianglePath.reset()
+                trianglePath.moveTo(centerX, triTopY + triHeight)
+                trianglePath.lineTo(centerX - triHalfW, triTopY)
+                trianglePath.lineTo(centerX + triHalfW, triTopY)
+                trianglePath.close()
                 drawPath(
                     path = trianglePath,
                     color = if (isActiveReading && status == TuningStatus.IN_TUNE) {
@@ -269,29 +262,6 @@ fun TunerGauge(
                 color = TunerTextSecondary,
                 modifier = Modifier.align(Alignment.CenterEnd),
             )
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth(0.55f)
-                .height(2.dp)
-                .clip(CircleShape)
-                .background(StudioSurfaceElevated),
-        ) {
-            val level = animatedSignalLevelState.value
-            if (level > 0f) {
-                val barWidth = size.width * level
-                val startX = (size.width - barWidth) * 0.5f
-                drawLine(
-                    color = animatedStatusColorState.value.copy(alpha = 0.75f),
-                    start = Offset(startX, size.height * 0.5f),
-                    end = Offset(startX + barWidth, size.height * 0.5f),
-                    strokeWidth = size.height,
-                    cap = StrokeCap.Round,
-                )
-            }
         }
     }
 }

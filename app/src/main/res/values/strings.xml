@@ -9,11 +9,6 @@
     <string name="status_loosen">Teli gevşet</string>
     <string name="status_paused">Duraklatıldı</string>
 
-    <string name="permission_title">Mikrofon İzni</string>
-    <string name="permission_description">Canlı akort için mikrofon erişimi gerekli.</string>
-    <string name="permission_grant_button">İzin Ver</string>
-    <string name="permission_settings_button">Ayarlar</string>
-
     <string name="error_audio_init">Mikrofon başlatılamadı</string>
     <string name="error_audio_read">Mikrofon okuma hatası</string>
     <string name="error_audio_permission">Mikrofon izni verilmedi</string>

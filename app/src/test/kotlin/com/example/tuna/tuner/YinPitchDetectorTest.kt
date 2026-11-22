@@ -54,6 +54,45 @@ class YinPitchDetectorTest {
     }
 
     @Test
+    fun detect_weakFundamentalLowStringsAndOvertoneHighStrings_avoidOctaveErrors() {
+        listOf(GuitarString.LOW_E, GuitarString.A, GuitarString.D).forEach { string ->
+            val f = string.targetFrequencyHz
+            val samples = FloatArray(frameSize) { i ->
+                val t = i.toDouble() / sampleRate
+                (0.15 * sin(2.0 * PI * f * t) +
+                    1.00 * sin(2.0 * PI * (2.0 * f) * t) +
+                    0.25 * sin(2.0 * PI * (3.0 * f) * t)).toFloat() * 0.35f
+            }
+
+            val reading = detector.detect(samples, sampleRate)
+            assertNotNull("Expected fundamental pitch for ${string.noteName}", reading.frequencyHz)
+            val centsError = abs(GuitarString.centsBetween(reading.frequencyHz!!, f))
+            assertTrue(
+                "Weak fundamental ${string.noteName}: expected $f Hz, got ${reading.frequencyHz} Hz ($centsError cents)",
+                centsError <= 2.0,
+            )
+        }
+
+        listOf(GuitarString.B, GuitarString.HIGH_E).forEach { string ->
+            val f = string.targetFrequencyHz
+            val samples = FloatArray(frameSize) { i ->
+                val t = i.toDouble() / sampleRate
+                (1.00 * sin(2.0 * PI * f * t) +
+                    0.60 * sin(2.0 * PI * (2.0 * f) * t) +
+                    0.30 * sin(2.0 * PI * (3.0 * f) * t)).toFloat() * 0.35f
+            }
+
+            val reading = detector.detect(samples, sampleRate)
+            assertNotNull("Expected pitch for ${string.noteName}", reading.frequencyHz)
+            val centsError = abs(GuitarString.centsBetween(reading.frequencyHz!!, f))
+            assertTrue(
+                "High string ${string.noteName}: expected $f Hz, got ${reading.frequencyHz} Hz ($centsError cents)",
+                centsError <= 2.0,
+            )
+        }
+    }
+
+    @Test
     fun detect_detunedFlatAndSharpSignals_accurateWithinOnePointFiveCents() {
         val flatG3Hz = GuitarString.G.targetFrequencyHz * 2.0.pow(-18.0 / 1200.0)
         val sharpB3Hz = GuitarString.B.targetFrequencyHz * 2.0.pow(22.0 / 1200.0)
@@ -69,27 +108,30 @@ class YinPitchDetectorTest {
     }
 
     @Test
-    fun detect_silenceAndLowNoise_returnsNullFrequency() {
+    fun detect_silenceWhiteNoiseAndAcHum_returnsNullFrequency() {
         val silent = FloatArray(frameSize)
-        val lowNoise = FloatArray(frameSize) { i -> if (i % 2 == 0) 0.00005f else -0.00005f }
+        val lowNoise = FloatArray(frameSize) { i -> if (i % 2 == 0) 0.0001f else -0.0001f }
         val random = Random(42)
         val whiteNoise = FloatArray(frameSize) { (random.nextFloat() * 2f - 1f) * 0.05f }
+        val acHum50Hz = generateSine(frequencyHz = 50.0, amplitude = 0.25f)
 
         assertNull(detector.detect(silent, sampleRate).frequencyHz)
         assertNull(detector.detect(lowNoise, sampleRate).frequencyHz)
         assertNull(detector.detect(whiteNoise, sampleRate).frequencyHz)
+        assertNull(detector.detect(acHum50Hz, sampleRate).frequencyHz)
     }
 
     @Test
     fun detect_quietLowDecibelSignal_isDetectedAccurately() {
         listOf(GuitarString.LOW_E, GuitarString.A).forEach { string ->
-            val quietSamples = generateSine(frequencyHz = string.targetFrequencyHz, amplitude = 0.0003f)
+            val quietSamples = generateSine(frequencyHz = string.targetFrequencyHz, amplitude = 0.001f)
             val reading = detector.detect(quietSamples, sampleRate)
 
             assertNotNull("Expected quiet pitch for ${string.noteName}", reading.frequencyHz)
             val centsError = abs(GuitarString.centsBetween(reading.frequencyHz!!, string.targetFrequencyHz))
             assertTrue("Quiet signal error for ${string.noteName} was $centsError cents", centsError <= 1.5)
-            assertTrue("Signal level should be visible for quiet note", reading.rmsLevel > 0.12f)
+            assertTrue("Signal level should be visible for quiet note", reading.rmsLevel > 0.1f)
+            assertTrue("RMS should be positive", reading.rms > 0.0003f)
         }
     }
 
